@@ -1,4 +1,5 @@
 # Рантайм движка на компьютере пользователя: без PyTorch
 numpy>=1.26
 onnxruntime>=1.18
-tokenizers>=0.20
+# StableNli использует no_padding и enable_truncation из tokenizers 0.x.
+tokenizers>=0.20,<1.0
