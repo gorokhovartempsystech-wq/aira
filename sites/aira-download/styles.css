@@ -51,12 +51,13 @@ main { display: flex; align-items: center; justify-content: center; flex: 1; min
 .download-button { text-decoration: none; }
 .download-button .os-icon { width: 18px; height: 18px; }
 .download-button .download-icon { width: 16px; height: 16px; margin-left: 12px; opacity: .65; }
+.download-button[aria-disabled="true"] { opacity: .55; pointer-events: none; }
 .download-button:hover { transform: translateY(-3px); box-shadow: 0 8px 20px #34314d12; }
 .windows-button:hover { background: #444159; border-color: #444159; }
 .mac-button:hover { background: #fff; border-color: #b9bacf; }
 .download-button:active { transform: translateY(0); }
 .release-note { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 16px 0 0; font-size: 11px; color: #777986; line-height: 1.6; }
-.status-dot { width: 5px; height: 5px; border-radius: 50%; background: #8b8dba; }
+.release-note:not(.mac-release-note).available::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #8b8dba; }
 .site-footer { min-height: 83px; padding: 20px 0; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 20px; position: relative; }
 .footer-label { font-size: 8px; font-weight: 500; letter-spacing: 1.4px; color: #7e808e; }
 .product-facts { display: flex; justify-content: center; align-items: center; gap: clamp(20px, 3vw, 44px); list-style: none; padding: 0; margin: 0; }

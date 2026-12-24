@@ -40,8 +40,8 @@ const messages = {
       "У пилотного Windows-установщика пока нет подписи издателя: SmartScreen может показать предупреждение о неизвестном приложении.",
       "На Mac откройте скачанный образ и перенесите AIRA в «Программы». Если AIRA уже установлена, закройте её перед заменой.",
       "Ключ вводится один раз, при активации. При следующих запусках лицензия проверяется автоматически через интернет; повторно вводить действующий ключ не нужно.",
-      "Mac 0.2.9 проверяет обновления и загружает их автоматически. Установка завершается после сохранения правок и закрытия AIRA. Версии 0.2.4 и ниже нужно один раз заменить вручную из-за переезда сервера.",
-      "Windows 0.2.9 проверяет обновления при запуске и предлагает установить новую версию. С версии 0.2.0 нужно один раз обновиться вручную.",
+      "AIRA на Mac проверяет обновления и загружает их автоматически. Установка завершается после сохранения правок и закрытия AIRA. Версии 0.2.4 и ниже нужно один раз заменить вручную из-за переезда сервера.",
+      "AIRA на Windows проверяет обновления при запуске и предлагает установить новую версию. С версии 0.2.0 нужно один раз обновиться вручную.",
       "После обновления до 0.2.7 нужно один раз повторно ввести ключ активации. Следующие запуски — автоматически, с проверкой лицензии через интернет.",
       "У Mac-сборки пока нет подписи Developer ID и проверки Apple, поэтому macOS может заблокировать первое открытие. Это ограничение текущей сборки; автоматическое обновление его не устраняет.",
       "Сборки для Intel Mac и Windows ARM не опубликованы. Минимальный объём оперативной памяти пока не установлен испытаниями.",
@@ -93,6 +93,7 @@ document.querySelectorAll("[data-dialog]").forEach((button) => {
 });
 // Keep the installer link native: show help without cancelling the download.
 document.querySelector(".mac-button").addEventListener("click", (event) => {
+  if (event.currentTarget.hasAttribute("aria-disabled")) return;
   if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) showInfo("macInstall");
 });
 document.querySelector(".dialog-close").addEventListener("click", () => dialog.close());
@@ -131,3 +132,66 @@ document.documentElement.addEventListener("pointerleave", () => {
   artwork.style.setProperty("--pointer-x", "0px");
   artwork.style.setProperty("--pointer-y", "0px");
 });
+
+// Published installers are independent of the HTML deployment.
+const releaseOrigin = "https://51.250.81.70";
+const downloadTargets = [
+  { platform: "windows-x64", linkId: "windows-download", noteId: "release-note", label: "Windows 10/11 (64 бита)" },
+  { platform: "macos-arm64", linkId: "mac-download", noteId: "mac-release-note", label: "macOS 14+ · Apple Silicon" },
+];
+
+function planReleaseLinks(manifest) {
+  if (manifest?.schema !== 1) throw new Error("Unsupported release metadata");
+  return downloadTargets.map(({ platform, linkId, noteId, label }) => {
+    const release = manifest.platforms?.[platform];
+    if (typeof release?.version !== "string" || !/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/.test(release.version)) {
+      throw new Error("Invalid installer version");
+    }
+    const filename = platform === "windows-x64"
+      ? `AIRA-Setup-${release.version}.exe`
+      : `AIRA-${release.version}-apple-silicon.dmg`;
+    const url = `${releaseOrigin}/downloads/${filename}`;
+    if (release.filename !== filename || release.url !== url ||
+        !Number.isSafeInteger(release.bytes) || release.bytes <= 0 || release.bytes > 2 * 1024 ** 3 ||
+        typeof release.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(release.sha256)) {
+      throw new Error("Invalid installer metadata");
+    }
+    // WIN-SITE-029 approved the manual EXE ahead of the Windows update channel.
+    if (platform === "windows-x64" && manifest.manual === true && manifest.version === "0.2.9" &&
+        manifest.build === 9 && manifest.platforms["macos-arm64"]?.version === "0.2.9" &&
+        release.version === "0.2.8") {
+      return {
+        linkId, noteId,
+        url: `${releaseOrigin}/downloads/AIRA-Setup-0.2.9.exe`,
+        text: `${label} · 0.2.9 · 501 МБ`,
+      };
+    }
+    const size = Math.max(1, Math.round(release.bytes / 1_000_000));
+    return { linkId, noteId, url, text: `${label} · ${release.version} · ${size} МБ` };
+  });
+}
+
+async function refreshReleaseLinks() {
+  try {
+    const response = await fetch("/updates/releases.json", {
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error("Release metadata unavailable");
+    const plan = planReleaseLinks(await response.json());
+    for (const { linkId, noteId, url, text } of plan) {
+      const link = document.getElementById(linkId);
+      link.href = url;
+      link.removeAttribute("aria-disabled");
+      const note = document.getElementById(noteId);
+      note.textContent = text;
+      note.classList.add("available");
+    }
+  } catch {
+    document.getElementById("release-note").textContent = "Сведения о сборках недоступны. Попробуйте обновить страницу.";
+  }
+}
+
+refreshReleaseLinks();

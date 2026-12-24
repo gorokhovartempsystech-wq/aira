@@ -150,6 +150,53 @@ def test_chunked_command_is_accepted_and_lost_response_replays_once(run_world):
         assert "Once Once" not in full["projection"]["blocks"][0]["text"]
 
 
+def test_next_command_can_start_on_receipt_of_the_complete_editor_reply(run_world):
+    from httpx import ASGITransport, AsyncClient
+
+    item = seed(run_world)
+    app = create_app(document_runtime=run_world["runtimes"]["own"])
+    with TestClient(app) as http:
+        view, _ = opened(http, item)
+    target = path(item, view)
+
+    async def run():
+        delivered = asyncio.Event()
+
+        async def observe(scope, receive, send):
+            remaining = None
+
+            async def forward(message):
+                nonlocal remaining
+                await send(message)
+                if message["type"] == "http.response.start":
+                    remaining = int(dict(message["headers"])[b"content-length"])
+                elif message["type"] == "http.response.body":
+                    remaining -= len(message.get("body", b""))
+                    if remaining == 0:
+                        # A real client can act now, before ASGI response cleanup.
+                        delivered.set()
+
+            await app(scope, receive, forward)
+
+        async with AsyncClient(
+            transport=ASGITransport(app=observe), base_url="http://test"
+        ) as client:
+
+            async def edit():
+                await asyncio.wait_for(delivered.wait(), 5)
+                return await client.post(
+                    target + "/commands", json=command(view, "insert_text", "Next ")
+                )
+
+            return await asyncio.gather(client.get(target), edit())
+
+    metadata, edited = asyncio.run(run())
+    assert metadata.status_code == edited.status_code == 200
+    assert metadata.headers["X-ARA-Auth-Mode"] == edited.headers["X-ARA-Auth-Mode"] == "local-dev"
+    assert metadata.json()["command_sequence"] == "0"
+    assert edited.json()["command_sequence"] == "1"
+
+
 def test_worker_and_codec_failures_release_gate_and_hide_input(run_world, monkeypatch):
     item = seed(run_world)
     app = create_app(document_runtime=run_world["runtimes"]["own"])
