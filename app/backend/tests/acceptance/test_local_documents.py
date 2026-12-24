@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 
 LOCAL_USER_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
 LOCAL_PROJECT_ID = uuid.UUID("00000000-0000-4000-8000-000000000002")
+DEV_ORIGIN = "http://127.0.0.1:8019"
+DEV_PASSWORD = "fixture-dev-workspace-password-1234"
 
 
 def forbidden(*args, **kwargs):
@@ -23,6 +25,9 @@ def forbidden(*args, **kwargs):
 def configure_local(monkeypatch, engine):
     monkeypatch.setenv("ARA_ENVIRONMENT", "local")
     monkeypatch.setenv("ARA_DATABASE_URL", engine.url.render_as_string(hide_password=False))
+    monkeypatch.setattr(
+        "ara.config.dotenv_values", lambda *_, **__: {"ARA_DEV_WORKSPACE_PASSWORD": DEV_PASSWORD}
+    )
 
 
 def test_document_runtime_is_explicit_immutable_and_does_not_connect(monkeypatch):
@@ -118,6 +123,65 @@ import ara.local
     assert result.returncode == 0, result.stderr
 
 
+def test_local_startup_requires_password_from_secrets_before_creating_engine(monkeypatch):
+    from ara import config, db, local
+
+    monkeypatch.setenv("ARA_ENVIRONMENT", "local")
+    monkeypatch.setenv("ARA_DEV_WORKSPACE_PASSWORD", DEV_PASSWORD)
+    monkeypatch.setattr(db, "create_database_engine", forbidden)
+
+    def missing(path, *, interpolate):
+        assert path == Path.home() / "secrets.env"
+        assert not interpolate
+        return {}
+
+    monkeypatch.setattr(config, "dotenv_values", missing)
+    with pytest.raises(config.ConfigurationError, match="ARA_DEV_WORKSPACE_PASSWORD"):
+        local.create_local_app()
+
+
+@pytest.mark.parametrize("value", [None, "", "x" * 31, "x" * 257, "x" * 32 + " ", "я" * 32])
+def test_invalid_workspace_password_is_rejected(monkeypatch, value):
+    from ara import config
+
+    monkeypatch.setattr(
+        config, "dotenv_values", lambda *_, **__: {"ARA_DEV_WORKSPACE_PASSWORD": value}
+    )
+    with pytest.raises(config.ConfigurationError, match="ARA_DEV_WORKSPACE_PASSWORD"):
+        config.load_dev_workspace_password()
+
+
+def test_local_http_requires_auth_and_same_origin_for_document_access(pg_engine, monkeypatch):
+    from ara import local
+
+    configure_local(monkeypatch, pg_engine)
+    auth = ("aira", DEV_PASSWORD)
+    data = {"title": "Synthetic document", "content_markdown": "Synthetic content"}
+    with TestClient(local.create_local_app(), base_url=DEV_ORIGIN) as client:
+        for path in ("/workspace", "/workspace/assets/app.js", "/documents", "/openapi.json"):
+            response = client.get(path)
+            assert response.status_code == 401
+            assert response.headers["www-authenticate"] == 'Basic realm="AIRA development"'
+            assert response.headers["cache-control"] == "no-store"
+        assert client.post("/documents", json=data).status_code == 401
+        assert client.get("/documents", auth=("aira", "wrong")).status_code == 401
+        for headers in (
+            {"origin": "http://127.0.0.1:8020"},
+            {"sec-fetch-site": "cross-site"},
+            {"host": "dev-workspace.invalid:8019"},
+        ):
+            response = client.post("/documents", json=data, headers=headers, auth=auth)
+            assert response.status_code == 403
+        assert client.get("/documents", auth=auth).json() == {"items": []}
+        assert client.get("/workspace", auth=auth).status_code == 200
+        response = client.post("/documents", json=data, headers={"origin": DEV_ORIGIN}, auth=auth)
+        assert response.status_code == 201
+        assert response.headers["cache-control"] == "no-store"
+        assert [item["title"] for item in client.get("/documents", auth=auth).json()["items"]] == [
+            data["title"]
+        ]
+
+
 def test_local_startup_provisions_once_and_disposes_owned_engine(pg_engine, monkeypatch):
     from ara import db
     from ara.models import Project, User
@@ -139,9 +203,9 @@ def test_local_startup_provisions_once_and_disposes_owned_engine(pg_engine, monk
         assert len(owned_engines) > 0
         engine = owned_engines[-1]
         with patch.object(engine, "dispose", wraps=engine.dispose) as dispose:
-            with TestClient(app) as client:
+            with TestClient(app, base_url=DEV_ORIGIN) as client:
                 assert client.get("/health").json() == {"status": "ok"}
-                assert client.get("/documents").json() == {"items": []}
+                assert client.get("/documents", auth=("aira", DEV_PASSWORD)).json() == {"items": []}
             assert dispose.call_count >= 1
     with Session(pg_engine) as session:
         assert session.scalar(select(func.count()).select_from(User)) == 1

@@ -6,7 +6,9 @@ from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ara.documents.runtime import DocumentRuntime
 from ara.documents.schemas import CreateDocument, DocumentList, DocumentSummary, VersionResponse
@@ -15,18 +17,34 @@ from ara.documents.storage import _manual_version, _not_found, _session
 from ara.models import Document, DocumentVersion
 
 
+class _DocumentContext:
+    """Keep single-body replies intact so the editor can release its gate on send."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        scope.setdefault("state", {})["request_id"] = str(uuid4())
+
+        async def send_with_mode(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-ARA-Auth-Mode"] = "local-dev"
+            await send(message)
+
+        await self.app(scope, receive, send_with_mode)
+
+
 def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
     app.description = (
         "Local development API using a shared synthetic test user. "
         "This is not real authentication. X-ARA-Auth-Mode: local-dev."
     )
 
-    @app.middleware("http")
-    async def local_context(request: Request, call_next):
-        request.state.request_id = str(uuid4())
-        response = await call_next(request)
-        response.headers["X-ARA-Auth-Mode"] = "local-dev"
-        return response
+    app.add_middleware(_DocumentContext)
 
     def error_response(request: Request, error: DocumentError) -> JSONResponse:
         return JSONResponse(
