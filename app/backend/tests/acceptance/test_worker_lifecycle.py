@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import timedelta
 from importlib import import_module
 from threading import Barrier, Event, get_ident
+from time import sleep
 from uuid import UUID, uuid4
 
 import pytest
@@ -103,13 +104,13 @@ def safe_storage_failure(operation, status=503, code="storage_unavailable", retr
 
 
 @contextmanager
-def bounded_connections(engine):
+def bounded_connections(engine, *, lock_timeout="2s"):
     def bound(connection, record):
         previous = connection.autocommit
         connection.autocommit = True
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SET lock_timeout = '2s'")
+                cursor.execute("SELECT set_config('lock_timeout', %s, false)", (lock_timeout,))
                 cursor.execute("SET statement_timeout = '5s'")
         finally:
             connection.autocommit = previous
@@ -200,25 +201,41 @@ def test_completion_uses_fresh_database_clock_after_waiting_for_a_lock(run_world
     api = worker()
     engine = run_world["engine"]
     run_id = enqueue(run_world)
-    claim = api.claim_next(engine, settings=api.WorkerSettings(lease_seconds=1))
+    # Allow for fresh PostgreSQL connections before the worker reaches the row lock.
+    claim = api.claim_next(engine, settings=api.WorkerSettings(lease_seconds=3))
     payload = api.fixture_result(claim.request)
     before = state(engine, run_id)
     started = Event()
     calling_thread = get_ident()
+    worker_pid = None
 
     def observe(connection, cursor, statement, parameters, context, executemany):
-        if get_ident() != calling_thread:
+        nonlocal worker_pid
+        if get_ident() != calling_thread and worker_pid is None:
+            worker_pid = connection.connection.driver_connection.info.backend_pid
             started.set()
 
     event.listen(engine, "before_cursor_execute", observe)
     try:
-        with bounded_connections(engine), ThreadPoolExecutor(max_workers=1) as executor:
+        with (
+            bounded_connections(engine, lock_timeout="4s"),
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
             with engine.begin() as connection:
                 connection.execute(
                     text("SELECT id FROM analysis_runs WHERE id = :id FOR UPDATE"), {"id": run_id}
                 )
                 future = executor.submit(api.complete_attempt, engine, claim, payload)
-                assert started.wait(timeout=1)
+                assert started.wait(timeout=3)
+                while not connection.scalar(
+                    text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"),
+                    {"pid": worker_pid},
+                ):
+                    assert not future.done()
+                    assert (
+                        connection.scalar(text("SELECT clock_timestamp()")) < claim.lease_expires_at
+                    )
+                    sleep(0.01)
                 now = connection.scalar(text("SELECT clock_timestamp()"))
                 assert now < claim.lease_expires_at, "Completion must start while its lease is live"
                 connection.execute(

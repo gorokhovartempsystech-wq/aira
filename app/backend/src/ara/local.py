@@ -1,9 +1,12 @@
 """Explicit factory for the loopback-only local development launcher."""
 
 import os
+from base64 import b64encode
 from contextlib import asynccontextmanager
+from hmac import compare_digest
 from uuid import UUID
 
+from fastapi import Request, Response
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -21,6 +24,8 @@ def create_local_app():
     """Provision only the synthetic local identity at startup, never migrations."""
     if os.environ.get("ARA_ENVIRONMENT") != "local":
         raise config.ConfigurationError("Local document API requires ARA_ENVIRONMENT=local")
+    password = config.load_dev_workspace_password().get_secret_value()
+    credential = b64encode(b"aira:" + password.encode("ascii"))
     engine = db.create_database_engine(config.load_settings())
     try:
         runtime = DocumentRuntime(
@@ -30,6 +35,43 @@ def create_local_app():
     except Exception:
         engine.dispose()
         raise
+
+    @app.middleware("http")
+    async def require_dev_access(request: Request, call_next):
+        if request.method == "GET" and request.scope["path"] == "/health":
+            return await call_next(request)
+        host, port = request.scope.get("server") or (None, None)
+        authority = "127.0.0.1" if port == 80 else f"127.0.0.1:{port}"
+        headers = request.headers
+        if (
+            host != "127.0.0.1"
+            or request.scope.get("scheme") != "http"
+            or headers.getlist("host") != [authority]
+            or headers.getlist("origin") not in ([], [f"http://{authority}"])
+            or headers.getlist("sec-fetch-site") not in ([], ["same-origin"], ["none"])
+        ):
+            return Response(status_code=403, headers={"Cache-Control": "no-store"})
+
+        values = headers.getlist("authorization")
+        scheme, _, supplied = values[0].partition(" ") if len(values) == 1 else ("", "", "")
+        if (
+            scheme.lower() != "basic"
+            or not supplied.isascii()
+            or not compare_digest(supplied.encode("ascii"), credential)
+        ):
+            return Response(
+                status_code=401,
+                headers={
+                    "WWW-Authenticate": 'Basic realm="AIRA development"',
+                    "Cache-Control": "no-store",
+                },
+            )
+        request.scope["headers"] = [
+            (name, value) for name, value in request.scope["headers"] if name != b"authorization"
+        ]
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @asynccontextmanager
     async def lifespan(app):
