@@ -33,7 +33,9 @@ def main() -> None:
     os.environ["ARA_ENVIRONMENT"] = "local"
     os.environ["ARA_DATABASE_URL"] = url.render_as_string(hide_password=False)
     sys.path.insert(0, str(root / "src"))
-    uvicorn.run("ara.local:create_local_app", factory=True, host="127.0.0.1", port=port)
+    uvicorn.run(
+        "ara.local:create_local_app", factory=True, host="127.0.0.1", port=port, proxy_headers=False
+    )
 
 
 if __name__ == "__main__":
