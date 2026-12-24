@@ -95,8 +95,10 @@ def main():
                 "pytest",
                 "-q",
                 "tests/acceptance/test_desktop_postgres_profile_native.py",
-                "tests/acceptance/test_desktop_postgres_cluster.py::"
-                "test_first_run_and_reopen_keep_identity_and_committed_data",
+                (
+                    "tests/acceptance/test_desktop_postgres_cluster.py::"
+                    "test_first_run_and_reopen_keep_identity_and_committed_data"
+                ),
             ],
             cwd=root,
             check=True,

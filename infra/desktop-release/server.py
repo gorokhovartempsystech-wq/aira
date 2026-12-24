@@ -387,7 +387,11 @@ def main():
     oidc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(oidc)
     Handler.verifier = oidc.Verifier(workflow=WORKFLOW, audience=ORIGIN + ENDPOINT)
-    HTTPServer(("127.0.0.1", 8769), Handler).serve_forever()
+    with (
+        HTTPServer(("127.0.0.1", 8769), Handler) as server,
+        Handler.verifier.refreshing(),
+    ):
+        server.serve_forever()
 
 
 if __name__ == "__main__":
