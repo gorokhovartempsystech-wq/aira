@@ -60,3 +60,20 @@ def load_settings(*, environ: Mapping[str, str] | None = None) -> DatabaseSettin
     if value is None:
         raise ConfigurationError("ARA_DATABASE_URL is required")
     return DatabaseSettings(database_url=value)
+
+
+def load_dev_workspace_password() -> SecretStr:
+    name = "ARA_DEV_WORKSPACE_PASSWORD"
+    try:
+        value = dotenv_values(Path.home() / "secrets.env", interpolate=False).get(name)
+    except (OSError, UnicodeError):
+        raise ConfigurationError(f"Unable to read {name} from ~/secrets.env") from None
+    if (
+        not isinstance(value, str)
+        or not 32 <= len(value) <= 256
+        or not all(33 <= ord(character) <= 126 for character in value)
+    ):
+        raise ConfigurationError(
+            f"Set {name} in ~/secrets.env to 32–256 printable ASCII characters"
+        )
+    return SecretStr(value)

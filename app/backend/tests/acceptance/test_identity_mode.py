@@ -139,7 +139,10 @@ def test_document_launcher_binds_only_loopback_and_rejects_pilot(monkeypatch):
     monkeypatch.setenv("ARA_DATABASE_URL", "ignored-synthetic-value")
     launcher.main()
     assert calls == [
-        (("ara.local:create_local_app",), {"factory": True, "host": "127.0.0.1", "port": 8019})
+        (
+            ("ara.local:create_local_app",),
+            {"factory": True, "host": "127.0.0.1", "port": 8019, "proxy_headers": False},
+        )
     ]
     monkeypatch.setenv("ARA_ENVIRONMENT", "pilot")
     with pytest.raises(SystemExit):
